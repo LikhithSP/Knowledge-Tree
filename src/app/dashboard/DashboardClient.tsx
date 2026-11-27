@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { Roadmap } from '@/types/database.types';
 import { User } from '@supabase/supabase-js';
-import { BookOpen, LogOut, User as UserIcon, Search, Loader2 } from 'lucide-react';
+import { BookOpen, LogOut, User as UserIcon, Search, Loader2, Sparkles, X } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 
@@ -34,6 +34,46 @@ export default function DashboardClient({ roadmaps, user, summary }: DashboardCl
   const supabase = createClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [navigatingTo, setNavigatingTo] = useState<string | null>(null);
+  const [isGeneratorOpen, setIsGeneratorOpen] = useState(false);
+  const [topicInput, setTopicInput] = useState('');
+  const [nodeCountInput, setNodeCountInput] = useState(6);
+  const [difficultyInput, setDifficultyInput] = useState<'beginner' | 'intermediate' | 'advanced'>('beginner');
+  const [eagerContent, setEagerContent] = useState(false);
+  const [isGeneratingRoadmap, setIsGeneratingRoadmap] = useState(false);
+  const [generatorError, setGeneratorError] = useState<string | null>(null);
+
+  const handleGenerateRoadmap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsGeneratingRoadmap(true);
+    setGeneratorError(null);
+
+    try {
+      const response = await fetch('/api/roadmaps/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: topicInput,
+          nodeCount: nodeCountInput,
+          difficulty: difficultyInput,
+          generateContent: eagerContent,
+        }),
+      });
+
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(payload.error || 'Failed to generate roadmap');
+      }
+
+      setIsGeneratorOpen(false);
+      router.push(`/roadmap/${payload.roadmap.id}`);
+    } catch (error) {
+      setGeneratorError(
+        error instanceof Error ? error.message : 'Unable to generate roadmap.'
+      );
+    } finally {
+      setIsGeneratingRoadmap(false);
+    }
+  };
 
   const handleLogout = async () => {
     setNavigatingTo('logout');
@@ -135,9 +175,21 @@ export default function DashboardClient({ roadmaps, user, summary }: DashboardCl
           </div>
           
           {/* Learning Path Subheading */}
-          <div className="mb-6">
-            <h3 className="text-2xl font-bold text-gray-800">Learning Path</h3>
-            <p className="text-gray-600 mt-1">Choose your journey and start learning</p>
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h3 className="text-2xl font-bold text-gray-800">Learning Path</h3>
+              <p className="text-gray-600 mt-1">Choose your journey and start learning</p>
+            </div>
+            <button
+              onClick={() => {
+                setGeneratorError(null);
+                setIsGeneratorOpen(true);
+              }}
+              className="inline-flex items-center space-x-2 px-5 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-white font-semibold rounded-full shadow-sm transition-colors self-start sm:self-auto"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Generate AI Roadmap</span>
+            </button>
           </div>
         </div>
 
@@ -230,6 +282,113 @@ export default function DashboardClient({ roadmaps, user, summary }: DashboardCl
           )}
         </div>
       </main>
+
+      {isGeneratorOpen && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full border border-yellow-100 overflow-hidden">
+            <div className="bg-yellow-200 px-6 py-4 flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Sparkles className="h-5 w-5 text-yellow-700" />
+                <h3 className="text-lg font-bold text-gray-900">Generate AI Roadmap</h3>
+              </div>
+              <button
+                onClick={() => setIsGeneratorOpen(false)}
+                className="text-gray-700 hover:text-gray-900 rounded-full p-1"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleGenerateRoadmap} className="p-6 space-y-4">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">
+                  Topic
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={120}
+                  placeholder="e.g., Distributed Systems, TypeScript, Quantum Computing"
+                  value={topicInput}
+                  onChange={(e) => setTopicInput(e.target.value)}
+                  className="w-full px-4 py-2.5 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-gray-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">
+                    Nodes ({nodeCountInput})
+                  </label>
+                  <input
+                    type="range"
+                    min={3}
+                    max={12}
+                    value={nodeCountInput}
+                    onChange={(e) => setNodeCountInput(Number(e.target.value))}
+                    className="w-full accent-yellow-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-1">
+                    Difficulty
+                  </label>
+                  <select
+                    value={difficultyInput}
+                    onChange={(e) =>
+                      setDifficultyInput(
+                        e.target.value as 'beginner' | 'intermediate' | 'advanced'
+                      )
+                    }
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-yellow-500 text-gray-900 bg-white"
+                  >
+                    <option value="beginner">Beginner</option>
+                    <option value="intermediate">Intermediate</option>
+                    <option value="advanced">Advanced</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="flex items-center space-x-2 text-sm text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={eagerContent}
+                  onChange={(e) => setEagerContent(e.target.checked)}
+                  className="h-4 w-4 accent-yellow-500 rounded"
+                />
+                <span>
+                  Pre-generate all node lessons now (unchecked = instant tree, stream on open)
+                </span>
+              </label>
+
+              {generatorError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">
+                  {generatorError}
+                </div>
+              )}
+
+              <div className="flex justify-end space-x-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsGeneratorOpen(false)}
+                  className="px-4 py-2 text-sm font-semibold text-gray-600 hover:text-gray-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isGeneratingRoadmap}
+                  className="inline-flex items-center space-x-2 px-5 py-2.5 bg-yellow-500 hover:bg-yellow-600 text-white font-semibold rounded-xl disabled:opacity-50"
+                >
+                  {isGeneratingRoadmap && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>{isGeneratingRoadmap ? 'Generating...' : 'Create Roadmap'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,15 +1,19 @@
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../src/types/database.types';
-import OpenAI from 'openai';
 import * as dotenv from 'dotenv';
 import * as path from 'path';
+import {
+  generateConceptContentOptimized,
+  mapWithConcurrency,
+} from '../src/lib/ai/deepseek';
+import { parseAndValidateQuiz, sanitizeAndValidateArticle } from '../src/lib/ai/schemas';
 
 // Load environment variables from .env.local
 dotenv.config({ path: path.join(__dirname, '../.env.local') });
 
 // Initialize Supabase client
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!; // Service role key for admin operations
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 if (!supabaseUrl || !supabaseServiceKey) {
   console.error('Missing required environment variables:');
@@ -20,22 +24,10 @@ if (!supabaseUrl || !supabaseServiceKey) {
 
 const supabase = createClient<Database>(supabaseUrl, supabaseServiceKey);
 
-// Initialize OpenRouter client (for DeepSeek R1)
-const deepseekApiKey = process.env.DEEPSEEK_API_KEY!;
-
-if (!deepseekApiKey) {
+if (!process.env.DEEPSEEK_API_KEY) {
   console.error('Missing DEEPSEEK_API_KEY environment variable');
   process.exit(1);
 }
-
-const deepseek = new OpenAI({
-  baseURL: 'https://openrouter.ai/api/v1',
-  apiKey: deepseekApiKey,
-  defaultHeaders: {
-    'HTTP-Referer': 'http://localhost:3000', // Optional: for analytics
-    'X-Title': 'Knowledge Tree', // Optional: for analytics
-  },
-});
 
 interface ConceptData {
   title: string;
@@ -56,91 +48,20 @@ interface GeneratedContent {
   };
 }
 
-async function generateConceptContent(conceptTitle: string, conceptDescription: string): Promise<GeneratedContent> {
-  const articlePrompt = `
-    Create a comprehensive educational article about "${conceptTitle}".
-    Description: ${conceptDescription}
-    
-    Requirements:
-    - Write a clear, engaging article suitable for beginners to intermediate learners
-    - Include practical examples and real-world applications
-    - Use simple HTML formatting (h3, p, ul, li, strong, em, code tags only)
-    - Aim for 500-800 words
-    - Make it informative but easy to understand
-    - Include step-by-step explanations when appropriate
-    
-    Return only the HTML content, no additional text or markdown.
-  `;
-
-  const quizPrompt = `
-    Create a quiz with 4 multiple-choice questions about "${conceptTitle}".
-    Description: ${conceptDescription}
-    
-    Requirements:
-    - Each question should test understanding of key concepts
-    - Provide 4 options for each question (A, B, C, D)
-    - Include detailed explanations for the correct answers
-    - Make questions practical and application-focused
-    - Ensure questions are at appropriate difficulty level
-    
-    Return the response in this exact JSON format:
-    {
-      "questions": [
-        {
-          "id": "q1",
-          "question": "Question text here",
-          "options": ["Option A", "Option B", "Option C", "Option D"],
-          "correctAnswer": 0,
-          "explanation": "Detailed explanation of why this answer is correct"
-        }
-      ]
-    }
-  `;
-
-  try {
-    // Generate article
-    const articleResponse = await deepseek.chat.completions.create({
-      model: 'deepseek/deepseek-r1',
-      messages: [{ role: 'user', content: articlePrompt }],
-      temperature: 0.7,
-      max_tokens: 800, // Reduced token limit to save credits
-    });
-
-    // Generate quiz
-    const quizResponse = await deepseek.chat.completions.create({
-      model: 'deepseek/deepseek-r1',
-      messages: [{ role: 'user', content: quizPrompt }],
-      temperature: 0.7,
-      max_tokens: 600, // Reduced token limit to save credits
-    });
-
-    const article = articleResponse.choices[0]?.message?.content || '';
-    const quizText = quizResponse.choices[0]?.message?.content || '';
-    
-    let quiz;
-    try {
-      quiz = JSON.parse(quizText);
-    } catch (error) {
-      console.error('Failed to parse quiz JSON:', error);
-      // Fallback quiz
-      quiz = {
-        questions: [
-          {
-            id: 'q1',
-            question: `What is the main purpose of ${conceptTitle}?`,
-            options: ['Option A', 'Option B', 'Option C', 'Option D'],
-            correctAnswer: 0,
-            explanation: 'This is a placeholder explanation.'
-          }
-        ]
-      };
-    }
-
-    return { article, quiz };
-  } catch (error) {
-    console.error('Error generating content:', error);
-    throw error;
-  }
+async function generateConceptContent(
+  conceptTitle: string,
+  conceptDescription: string
+): Promise<GeneratedContent> {
+  const result = await generateConceptContentOptimized(conceptTitle, conceptDescription, {
+    model: process.env.DEEPSEEK_MODEL || 'deepseek/deepseek-r1',
+  });
+  console.log(
+    `[DeepSeek] "${conceptTitle}" cache=${result.metrics.cacheStatus} total=${result.metrics.totalMs}ms (article=${result.metrics.articleMs}ms, quiz=${result.metrics.quizMs}ms)`
+  );
+  return {
+    article: result.article,
+    quiz: result.quiz,
+  };
 }
 
 async function createRoadmapWithConcepts(
@@ -149,74 +70,112 @@ async function createRoadmapWithConcepts(
   concepts: ConceptData[]
 ) {
   try {
-    // Create roadmap
-    const { data: roadmap, error: roadmapError } = await supabase
+    // Reuse existing roadmap if already seeded, or create a new one
+    const { data: existingRoadmap } = await supabase
       .from('roadmaps')
-      .insert([{
-        title: roadmapTitle,
-        description: roadmapDescription,
-      }])
-      .select()
-      .single();
+      .select('*')
+      .eq('title', roadmapTitle)
+      .maybeSingle();
 
-    if (roadmapError) {
-      throw roadmapError;
-    }
+    const roadmap =
+      existingRoadmap ??
+      (await (async () => {
+        const { data, error } = await supabase
+          .from('roadmaps')
+          .insert([{ title: roadmapTitle, description: roadmapDescription }])
+          .select()
+          .single();
+        if (error) throw error;
+        return data;
+      })());
 
-    console.log(`Created roadmap: ${roadmap.title}`);
+    console.log(`Using roadmap: ${roadmap.title}`);
 
-    // Create concepts
-    const createdConcepts: any[] = [];
-    
-    for (const conceptData of concepts) {
-      console.log(`Generating content for: ${conceptData.title}`);
-      
-      const content = await generateConceptContent(conceptData.title, conceptData.shortDescription);
-      
-      const { data: concept, error: conceptError } = await supabase
-        .from('concepts')
-        .insert([{
-          roadmap_id: roadmap.id,
-          title: conceptData.title,
-          short_description: conceptData.shortDescription,
-          article_content: content.article,
-          quiz: content.quiz,
-        }])
-        .select()
-        .single();
+    // Load existing concepts for DB-level caching
+    const { data: existingConcepts } = await supabase
+      .from('concepts')
+      .select('*')
+      .eq('roadmap_id', roadmap.id);
 
-      if (conceptError) {
-        throw conceptError;
+    const existingByTitle = new Map(
+      (existingConcepts || []).map((c) => [c.title.toLowerCase(), c])
+    );
+
+    // Generate or reuse concepts with bounded concurrency (3 parallel workers)
+    const processedConcepts = await mapWithConcurrency(
+      concepts,
+      3,
+      async (conceptData) => {
+        const cachedRow = existingByTitle.get(conceptData.title.toLowerCase());
+        if (
+          cachedRow &&
+          cachedRow.article_content &&
+          sanitizeAndValidateArticle(cachedRow.article_content).success &&
+          parseAndValidateQuiz(cachedRow.quiz).success
+        ) {
+          console.log(`[DB Cache Hit] Reusing concept: ${cachedRow.title}`);
+          return { ...cachedRow, prerequisites: conceptData.prerequisites || [] };
+        }
+
+        console.log(`Generating content for: ${conceptData.title}`);
+        const content = await generateConceptContent(
+          conceptData.title,
+          conceptData.shortDescription
+        );
+
+        const { data: concept, error: conceptError } = await supabase
+          .from('concepts')
+          .insert([
+            {
+              roadmap_id: roadmap.id,
+              title: conceptData.title,
+              short_description: conceptData.shortDescription,
+              article_content: content.article,
+              quiz: content.quiz as unknown as Record<string, unknown>,
+            },
+          ])
+          .select()
+          .single();
+
+        if (conceptError) {
+          throw conceptError;
+        }
+
+        console.log(`Created concept: ${concept.title}`);
+        return { ...concept, prerequisites: conceptData.prerequisites || [] };
       }
-
-      createdConcepts.push({ ...concept, prerequisites: conceptData.prerequisites || [] });
-      console.log(`Created concept: ${concept.title}`);
-    }
+    );
 
     // Create dependencies
-    for (const concept of createdConcepts) {
+    const dependencyRows: Array<{ concept_id: string; prerequisite_id: string }> = [];
+    for (const concept of processedConcepts) {
       if (concept.prerequisites && concept.prerequisites.length > 0) {
         for (const prereqTitle of concept.prerequisites) {
-          const prerequisite = createdConcepts.find(c => c.title === prereqTitle);
+          const prerequisite = processedConcepts.find((c) => c.title === prereqTitle);
           if (prerequisite) {
-            const { error: depError } = await supabase
-              .from('concept_dependencies')
-              .insert([{
-                concept_id: concept.id,
-                prerequisite_id: prerequisite.id,
-              }]);
-
-            if (depError) {
-              console.error('Error creating dependency:', depError);
-            } else {
-              console.log(`Created dependency: ${prereqTitle} -> ${concept.title}`);
-            }
+            dependencyRows.push({
+              concept_id: concept.id,
+              prerequisite_id: prerequisite.id,
+            });
           }
         }
       }
     }
 
-    console.log(`Successfully created roadmap "${roadmapTitle}" with ${concepts.length} concepts`);
+    if (dependencyRows.length > 0) {
+      const { error: depError } = await supabase
+        .from('concept_dependencies')
+        .upsert(dependencyRows, { onConflict: 'concept_id,prerequisite_id' });
+      if (depError) {
+        console.error('Error creating dependencies:', depError);
+      } else {
+        console.log(`Synced ${dependencyRows.length} concept dependencies`);
+      }
+    }
+
+    console.log(
+      `Successfully processed roadmap "${roadmapTitle}" with ${concepts.length} concepts`
+    );
     return roadmap;
   } catch (error) {
     console.error('Error creating roadmap:', error);
@@ -309,17 +268,8 @@ async function createAIRoadmap() {
 // Main execution
 async function main() {
   try {
-    console.log('Starting content generation...');
-    
-    // Create Web Development roadmap
-    await createWebDevRoadmap();
-    
-    // Wait a bit to avoid rate limiting
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    // Create AI roadmap
-    await createAIRoadmap();
-    
+    console.log('Starting optimized DeepSeek content generation...');
+    await Promise.all([createWebDevRoadmap(), createAIRoadmap()]);
     console.log('Content generation completed successfully!');
   } catch (error) {
     console.error('Content generation failed:', error);
@@ -327,7 +277,6 @@ async function main() {
   }
 }
 
-// Run the script
 if (require.main === module) {
   main();
 }

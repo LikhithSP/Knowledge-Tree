@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useCallback, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useCallback, useMemo, useEffect } from 'react';
 import ReactFlow, {
   Node,
   Edge,
@@ -16,8 +15,13 @@ import ReactFlow, {
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 
-import { createClient } from '@/lib/supabase/client';
-import { Roadmap, Concept, ConceptDependency, UserProgress } from '@/types/database.types';
+import {
+  Roadmap,
+  Concept,
+  ConceptDependency,
+  UserProgress,
+  Quiz,
+} from '@/types/database.types';
 import { User } from '@supabase/supabase-js';
 import { ArrowLeft, BookOpen, Lock, CheckCircle2, Loader2 } from 'lucide-react';
 import ConceptModal from './ConceptModal';
@@ -46,115 +50,92 @@ export default function RoadmapClient({
   userProgress,
   user,
 }: RoadmapClientProps) {
-  const router = useRouter();
-  const supabase = createClient();
+  const [conceptsState, setConceptsState] = useState<Concept[]>(concepts);
+  const [progressState, setProgressState] = useState<UserProgress[]>(userProgress);
   const [selectedConcept, setSelectedConcept] = useState<Concept | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isNavigatingBack, setIsNavigatingBack] = useState(false);
 
-  // Create a set of completed concept IDs for quick lookup
   const completedConceptIds = useMemo(
-    () => new Set(userProgress.map((progress) => progress.concept_id)),
-    [userProgress]
+    () => new Set(progressState.map((progress) => progress.concept_id)),
+    [progressState]
   );
 
-  const handleBackToDashboard = useCallback(() => {
-    setIsNavigatingBack(true);
-    router.push('/dashboard');
-  }, [router]);
-
-  // Function to check if a concept is unlocked
   const isConceptUnlocked = useCallback(
     (conceptId: string): boolean => {
-      // Check if this concept has any prerequisites
       const prerequisites = dependencies.filter((dep) => dep.concept_id === conceptId);
-      
       if (prerequisites.length === 0) {
-        // No prerequisites, so it's unlocked
         return true;
       }
-
-      // Check if all prerequisites are completed
       return prerequisites.every((prereq) => completedConceptIds.has(prereq.prerequisite_id));
     },
     [dependencies, completedConceptIds]
   );
 
-  // Create a tree-like layout based on dependencies
-  const getNodePosition = useCallback((conceptId: string, allConcepts: Concept[], dependencies: ConceptDependency[]) => {
-    // Build dependency graph
-    const dependencyMap = new Map<string, string[]>();
-    const reverseDependencyMap = new Map<string, string[]>();
-    
-    // Initialize maps
-    allConcepts.forEach(concept => {
-      dependencyMap.set(concept.id, []);
-      reverseDependencyMap.set(concept.id, []);
-    });
-    
-    // Populate dependency maps
-    dependencies.forEach(dep => {
-      dependencyMap.get(dep.concept_id)?.push(dep.prerequisite_id);
-      reverseDependencyMap.get(dep.prerequisite_id)?.push(dep.concept_id);
-    });
-    
-    // Calculate levels (depth from root nodes)
-    const levels = new Map<string, number>();
-    const visited = new Set<string>();
-    
-    const calculateLevel = (nodeId: string): number => {
-      if (visited.has(nodeId)) return levels.get(nodeId) || 0;
-      visited.add(nodeId);
-      
-      const prerequisites = dependencyMap.get(nodeId) || [];
-      if (prerequisites.length === 0) {
-        levels.set(nodeId, 0);
-        return 0;
-      }
-      
-      const maxPrereqLevel = Math.max(...prerequisites.map(prereqId => calculateLevel(prereqId)));
-      const level = maxPrereqLevel + 1;
-      levels.set(nodeId, level);
-      return level;
-    };
-    
-    // Calculate levels for all concepts
-    allConcepts.forEach(concept => calculateLevel(concept.id));
-    
-    // Group concepts by level
-    const levelGroups = new Map<number, string[]>();
-    levels.forEach((level, conceptId) => {
-      if (!levelGroups.has(level)) {
-        levelGroups.set(level, []);
-      }
-      levelGroups.get(level)?.push(conceptId);
-    });
-    
-    // Calculate positions
-    const level = levels.get(conceptId) || 0;
-    const conceptsAtLevel = levelGroups.get(level) || [];
-    const indexAtLevel = conceptsAtLevel.indexOf(conceptId);
-    const totalAtLevel = conceptsAtLevel.length;
-    
-    // Tree layout positioning
-    const verticalSpacing = 200;
-    const horizontalSpacing = 400; // Increased from 300 to accommodate larger nodes
-    const centerOffset = (totalAtLevel - 1) * horizontalSpacing / 2;
-    
-    return {
-      x: indexAtLevel * horizontalSpacing - centerOffset + 400, // Center horizontally
-      y: level * verticalSpacing + 100
-    };
-  }, []);
+  const getNodePosition = useCallback(
+    (conceptId: string, allConcepts: Concept[], deps: ConceptDependency[]) => {
+      const dependencyMap = new Map<string, string[]>();
+      allConcepts.forEach((concept) => {
+        dependencyMap.set(concept.id, []);
+      });
 
-  // Create nodes from concepts
+      deps.forEach((dep) => {
+        dependencyMap.get(dep.concept_id)?.push(dep.prerequisite_id);
+      });
+
+      const levels = new Map<string, number>();
+      const visited = new Set<string>();
+
+      const calculateLevel = (nodeId: string): number => {
+        if (visited.has(nodeId)) return levels.get(nodeId) || 0;
+        visited.add(nodeId);
+
+        const prerequisites = dependencyMap.get(nodeId) || [];
+        if (prerequisites.length === 0) {
+          levels.set(nodeId, 0);
+          return 0;
+        }
+
+        const maxPrereqLevel = Math.max(
+          ...prerequisites.map((prereqId) => calculateLevel(prereqId))
+        );
+        const level = maxPrereqLevel + 1;
+        levels.set(nodeId, level);
+        return level;
+      };
+
+      allConcepts.forEach((concept) => calculateLevel(concept.id));
+
+      const levelGroups = new Map<number, string[]>();
+      levels.forEach((level, id) => {
+        if (!levelGroups.has(level)) {
+          levelGroups.set(level, []);
+        }
+        levelGroups.get(level)?.push(id);
+      });
+
+      const level = levels.get(conceptId) || 0;
+      const conceptsAtLevel = levelGroups.get(level) || [];
+      const indexAtLevel = conceptsAtLevel.indexOf(conceptId);
+      const totalAtLevel = conceptsAtLevel.length;
+
+      const verticalSpacing = 200;
+      const horizontalSpacing = 400;
+      const centerOffset = ((totalAtLevel - 1) * horizontalSpacing) / 2;
+
+      return {
+        x: indexAtLevel * horizontalSpacing - centerOffset + 400,
+        y: level * verticalSpacing + 100,
+      };
+    },
+    []
+  );
+
   const initialNodes: ConceptNode[] = useMemo(() => {
-    return concepts.map((concept) => {
+    return conceptsState.map((concept) => {
       const isCompleted = completedConceptIds.has(concept.id);
       const isUnlocked = isConceptUnlocked(concept.id);
-      
-      // Use tree layout positioning
-      const { x, y } = getNodePosition(concept.id, concepts, dependencies);
+      const { x, y } = getNodePosition(concept.id, conceptsState, dependencies);
 
       return {
         id: concept.id,
@@ -173,7 +154,12 @@ export default function RoadmapClient({
                   ? 'bg-white border-yellow-200 shadow'
                   : 'bg-gray-100 border-gray-400 opacity-80'
               } rounded-2xl border-2 w-80 min-h-[110px]`}
-              style={{ boxShadow: isCompleted || isUnlocked ? '0 4px 24px 0 rgba(0,0,0,0.04)' : undefined }}
+              style={{
+                boxShadow:
+                  isCompleted || isUnlocked
+                    ? '0 4px 24px 0 rgba(0,0,0,0.04)'
+                    : undefined,
+              }}
             >
               {isCompleted ? (
                 <CheckCircle2 className="h-8 w-8 text-yellow-500 flex-shrink-0 mt-1" />
@@ -183,7 +169,9 @@ export default function RoadmapClient({
                 <Lock className="h-8 w-8 text-gray-400 flex-shrink-0 mt-1" />
               )}
               <div className="min-w-0 flex-1">
-                <div className="font-bold text-lg text-gray-900 leading-tight mb-2">{concept.title}</div>
+                <div className="font-bold text-lg text-gray-900 leading-tight mb-2">
+                  {concept.title}
+                </div>
                 {concept.short_description && (
                   <div className="text-sm text-gray-500 leading-relaxed">
                     {concept.short_description}
@@ -203,66 +191,110 @@ export default function RoadmapClient({
         },
       };
     });
-  }, [concepts, completedConceptIds, isConceptUnlocked, getNodePosition, dependencies]);
+  }, [conceptsState, completedConceptIds, isConceptUnlocked, getNodePosition, dependencies]);
 
-  // Create edges from dependencies
   const initialEdges: Edge[] = useMemo(() => {
-    return dependencies.map((dep) => ({
-      id: `${dep.prerequisite_id}-${dep.concept_id}`,
-      source: dep.prerequisite_id,
-      target: dep.concept_id,
-      type: 'smoothstep',
-      animated: false,
-      style: {
-        stroke: '#fde68a', // yellow-200
-        strokeWidth: 2,
-        borderRadius: 8,
-      },
-      markerEnd: {
-        type: MarkerType.ArrowClosed,
-        color: '#facc15', // yellow-400
-        width: 12,
-        height: 12,
-      },
-    }));
-  }, [dependencies]);
+    const conceptIdSet = new Set(conceptsState.map((c) => c.id));
+    return dependencies
+      .filter((dep) => conceptIdSet.has(dep.concept_id) && conceptIdSet.has(dep.prerequisite_id))
+      .map((dep) => ({
+        id: `${dep.prerequisite_id}-${dep.concept_id}`,
+        source: dep.prerequisite_id,
+        target: dep.concept_id,
+        type: 'smoothstep',
+        animated: false,
+        style: {
+          stroke: '#fde68a',
+          strokeWidth: 2,
+          borderRadius: 8,
+        },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: '#facc15',
+          width: 12,
+          height: 12,
+        },
+      }));
+  }, [dependencies, conceptsState]);
 
-  const [nodes, , onNodesChange] = useNodesState(initialNodes);
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+
+  useEffect(() => {
+    setNodes(initialNodes);
+  }, [initialNodes, setNodes]);
+
+  useEffect(() => {
+    setEdges(initialEdges);
+  }, [initialEdges, setEdges]);
 
   const onConnect = useCallback(
     (params: Connection) => setEdges((eds) => addEdge(params, eds)),
     [setEdges]
   );
 
-  const onNodeClick = useCallback(
-    (event: React.MouseEvent, node: ConceptNode) => {
-      if (node.data.isUnlocked) {
-        setSelectedConcept(node.data.concept);
-        setIsModalOpen(true);
-      }
+  const onNodeClick = useCallback((_event: React.MouseEvent, node: ConceptNode) => {
+    if (node.data.isUnlocked) {
+      setSelectedConcept(node.data.concept);
+      setIsModalOpen(true);
+    }
+  }, []);
+
+  const handleContentUpdated = useCallback(
+    (conceptId: string, articleContent: string, quiz: Quiz) => {
+      setConceptsState((prev) =>
+        prev.map((c) =>
+          c.id === conceptId
+            ? {
+                ...c,
+                article_content: articleContent,
+                quiz: quiz as unknown as Record<string, unknown>,
+              }
+            : c
+        )
+      );
+      setSelectedConcept((prev) =>
+        prev && prev.id === conceptId
+          ? {
+              ...prev,
+              article_content: articleContent,
+              quiz: quiz as unknown as Record<string, unknown>,
+            }
+          : prev
+      );
     },
     []
   );
 
   const handleConceptCompletion = async (conceptId: string, score: number) => {
-    // Insert progress record
-    const { error } = await supabase.from('user_progress').insert([
-      {
-        user_id: user.id,
-        concept_id: conceptId,
-        quiz_score: score,
-      },
-    ]);
+    const response = await fetch('/api/progress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conceptId, quizScore: score }),
+    });
 
-    if (error) {
-      console.error('Error saving progress:', error);
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      console.error('Error saving progress:', err);
       return;
     }
 
-    // Update local state by refreshing the page
-    // In a real app, you might want to update state more elegantly
-    window.location.reload();
+    const { progress } = await response.json();
+    setProgressState((prev) => {
+      const exists = prev.some((p) => p.concept_id === conceptId);
+      if (exists) {
+        return prev.map((p) => (p.concept_id === conceptId ? progress : p));
+      }
+      return [
+        ...prev,
+        progress || {
+          user_id: user.id,
+          concept_id: conceptId,
+          quiz_score: score,
+          completed_at: new Date().toISOString(),
+        },
+      ];
+    });
   };
 
   return (
@@ -283,21 +315,26 @@ export default function RoadmapClient({
             )}
             <span>{isNavigatingBack ? 'Going back...' : 'Dashboard'}</span>
           </Link>
-          
+
           <div className="absolute left-1/2 transform -translate-x-1/2 flex items-center space-x-4">
             <div className="p-2 bg-yellow-100 rounded-lg">
               <BookOpen className="h-6 w-6 text-yellow-600" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-gray-900 leading-tight">{roadmap.title}</h1>
+              <h1 className="text-xl font-bold text-gray-900 leading-tight">
+                {roadmap.title}
+              </h1>
               {roadmap.description && (
-                <p className="text-sm text-gray-600 mt-1 max-w-md leading-relaxed">{roadmap.description}</p>
+                <p className="text-sm text-gray-600 mt-1 max-w-md leading-relaxed">
+                  {roadmap.description}
+                </p>
               )}
             </div>
           </div>
 
-          {/* Empty div to balance the layout */}
-          <div className="w-32"></div>
+          <div className="w-32 text-right text-xs font-semibold text-gray-500">
+            {completedConceptIds.size}/{conceptsState.length} nodes
+          </div>
         </div>
       </header>
 
@@ -315,12 +352,18 @@ export default function RoadmapClient({
           panOnScroll
           zoomOnScroll
         >
-          <Controls style={{ background: 'rgba(255,255,255,0.8)', borderRadius: 12, boxShadow: '0 2px 8px 0 rgba(0,0,0,0.04)' }} />
+          <Controls
+            style={{
+              background: 'rgba(255,255,255,0.8)',
+              borderRadius: 12,
+              boxShadow: '0 2px 8px 0 rgba(0,0,0,0.04)',
+            }}
+          />
           <Background
             variant={BackgroundVariant.Dots}
             gap={18}
             size={1.5}
-            color="#fde68a" // yellow-200
+            color="#fde68a"
           />
         </ReactFlow>
       </div>
@@ -335,6 +378,7 @@ export default function RoadmapClient({
             setSelectedConcept(null);
           }}
           onComplete={handleConceptCompletion}
+          onContentUpdated={handleContentUpdated}
           isCompleted={completedConceptIds.has(selectedConcept.id)}
         />
       )}
