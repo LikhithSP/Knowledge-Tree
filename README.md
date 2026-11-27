@@ -120,6 +120,8 @@ SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 
 # AI Content Generation
 DEEPSEEK_API_KEY=your_deepseek_api_key
+# Optional: override default model (defaults to deepseek/deepseek-chat at runtime)
+# DEEPSEEK_MODEL=deepseek/deepseek-r1
 
 # Environment
 NODE_ENV=development
@@ -153,30 +155,55 @@ Visit [http://localhost:3000](http://localhost:3000) to see your application.
 Knowledge-Tree/
 ├── src/
 │   ├── app/                    # Next.js 15 App Router
+│   │   ├── api/               # REST & SSE API routes (health, roadmaps, concepts, progress)
 │   │   ├── auth/              # Authentication pages
-│   │   ├── dashboard/         # Main dashboard
-│   │   ├── roadmap/          # Learning roadmap interface
-│   │   └── globals.css       # Global styles
+│   │   ├── dashboard/         # Main dashboard & AI roadmap generator
+│   │   ├── roadmap/           # Interactive React Flow roadmap & streaming modal
+│   │   └── globals.css        # Global styles
 │   ├── lib/                   # Utilities and configurations
-│   │   └── supabase/         # Supabase client setup
-│   └── types/                # TypeScript type definitions
-├── scripts/                   # Content generation scripts
+│   │   ├── ai/                # DeepSeek client, LRU/TTL cache, schema & DAG validators
+│   │   └── supabase/          # Browser, server, middleware, and admin clients
+│   └── types/                 # TypeScript type definitions
+├── scripts/                   # Content generation, DB cleanup & verification scripts
 ├── database/                  # Database schema and migrations
 ├── public/                    # Static assets
 └── ...config files
 ```
 
-## 🎯 Available Scripts
+## 🔌 API Routes
 
-| Script | Description |
-|--------|-------------|
+| Route | Method | Description |
+|-------|--------|-------------|
+| `/api/health` | `GET` | Service, Supabase/DeepSeek config, and cache status |
+| `/api/roadmaps` | `GET` | List roadmaps with per-roadmap total and completed node counts |
+| `/api/roadmaps/[roadmapId]` | `GET` | Fetch roadmap, concept nodes, dependencies, and user progress |
+| `/api/roadmaps/generate` | `POST` | Generate and persist a validated DAG roadmap (`3`–`12` nodes) |
+| `/api/concepts/generate` | `POST` | Generate or fetch cached concept lesson & quiz (JSON or SSE `stream: true`) |
+| `/api/progress` | `POST` | Record validated quiz completion (`score >= 80`) in `user_progress` |
+
+## ⚡ Nodes & DeepSeek Generation Optimizations
+
+- **Roadmap Nodes**: `npm run generate-all-content` seeds **8 roadmaps with 32 concept nodes** (4 per domain), and the dashboard **Generate AI Roadmap** modal creates custom DAG roadmaps of **3–12 nodes**.
+- **Two-Tier Caching**: Checks Supabase (`concepts`) first (`db-hit`), then an in-memory LRU/TTL cache (`200` entries, 1h TTL) with in-flight request coalescing (`memory-hit` / `coalesced`, surfaced via `X-Cache`).
+- **Live Streaming (SSE)**: `/api/concepts/generate` (`stream: true`) streams article HTML tokens live to `ConceptModal` while stripping `<think>` reasoning blocks.
+- **Prompt & Schema Validation**: Runtime validation & HTML sanitization for articles, quizzes (with targeted repair retry), API requests, and DAG roadmap plans (cycle/forward-reference removal).
+- **Latency Controls**: Parallel article + quiz generation (`Promise.all`), bounded concurrency (`3` workers) for multi-node generation, request timeouts with exponential backoff on `429`/`5xx`, and `Server-Timing` headers.
+
+## 🎯 Available Scripts & Verification
+
+| Script / Command | Description |
+|------------------|-------------|
 | `npm run dev` | Start development server with Turbopack |
 | `npm run build` | Build production application |
 | `npm run start` | Start production server |
 | `npm run lint` | Run ESLint for code quality |
-| `npm run generate-all-content` | Generate all learning roadmaps |
-| `npm run cleanup-duplicates` | Remove duplicate content |
+| `npm run generate-all-content` | Seed all 8 static roadmaps (32 concept nodes) |
+| `npm run generate-content` | Generate Web Dev & AI roadmaps via DeepSeek (DB-cached & concurrent) |
+| `npm run create-sample-data` | Seed Web Development Fundamentals (4 concept nodes) |
+| `npm run cleanup-duplicates` | Remove duplicate roadmaps |
 | `npm run remove-empty-roadmaps` | Clean up empty roadmaps |
+| `npx tsx scripts/verify-ai-optimizations.ts` | Verify AI schema validation, HTML sanitization, DAG checks, cache & concurrency |
+| `npx tsc --noEmit` | Run TypeScript typechecking |
 
 ## 🎨 Design System
 
